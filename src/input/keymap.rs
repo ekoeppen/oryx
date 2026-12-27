@@ -2,7 +2,56 @@
 //! Each table row carries the labels the help overlay renders and the
 //! chords the app matches, so the two can never drift apart.
 
-use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
+
+/// The modifier keys held during a key press.
+///
+/// `cmd` is the primary chord modifier: Command (`Super`) on macOS,
+/// Control on every other platform. `ctrl` is the physical Control key.
+/// On non-macOS platforms `cmd == ctrl`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mods {
+    /// Primary command modifier (`Cmd` on macOS, `Ctrl` elsewhere).
+    pub cmd: bool,
+    /// Physical Control key.
+    pub ctrl: bool,
+    /// Shift key.
+    pub shift: bool,
+    /// Alt key (`Option` on macOS).
+    pub alt: bool,
+}
+
+impl Mods {
+    pub const NONE: Self = Self {
+        cmd: false,
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+
+    /// Builds `Mods` from winit's `ModifiersState` for the given platform.
+    pub fn from_winit(modifiers: ModifiersState, macos: bool) -> Self {
+        let ctrl = modifiers.control_key();
+        let cmd = if macos { modifiers.super_key() } else { ctrl };
+        Self {
+            cmd,
+            ctrl,
+            shift: modifiers.shift_key(),
+            alt: modifiers.alt_key(),
+        }
+    }
+
+    /// Whether the chord modifier is held: `cmd` or physical `ctrl`.
+    /// On non-macOS platforms this is identical to `cmd` and `ctrl`.
+    pub fn chord(self) -> bool {
+        self.cmd || self.ctrl
+    }
+
+    /// Returns a copy with `alt` cleared.
+    pub fn without_alt(self) -> Self {
+        Self { alt: false, ..self }
+    }
+}
 
 /// Application command a shortcut resolves to.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,12 +123,15 @@ pub enum Command {
     DeleteLines,
     Comment,
     Quit,
+    /// Quit the application directly (Cmd+Q / Cmd+W on macOS),
+    /// guarding unsaved changes without stepping through the Escape ladder.
+    QuitApp,
 }
 
 impl Command {
     /// Every variant. One test checks each entry has a row in the table,
     /// another that every command a row binds is listed here.
-    pub const ALL: [Command; 68] = [
+    pub const ALL: [Command; 69] = [
         Command::OpenFile,
         Command::Reload,
         Command::Refetch,
@@ -148,6 +200,7 @@ impl Command {
         Command::DeleteLines,
         Command::Comment,
         Command::Quit,
+        Command::QuitApp,
     ];
 }
 
@@ -233,6 +286,8 @@ enum Binding {
     Ctrl(&'static str),
     /// Ctrl and Shift plus a character, case-insensitive.
     CtrlShift(&'static str),
+    /// Ctrl (Cmd on macOS) and Alt (Option on macOS) plus a character, case-insensitive.
+    CtrlAlt(&'static str),
     /// A named key, any modifier state.
     Named(NamedKey),
     /// A named key with Shift held.
@@ -284,6 +339,28 @@ pub struct Shortcut {
     bindings: &'static [(Binding, Command)],
 }
 
+impl Shortcut {
+    /// Whether at least one binding in this row is active on the given platform.
+    pub fn active_on(&self, macos: bool) -> bool {
+        self.bindings
+            .iter()
+            .any(|(binding, _)| binding.on(macos).is_some())
+    }
+
+    /// The shortcut label for the help table on the given platform.
+    pub fn keys_on(&self, macos: bool) -> String {
+        if macos {
+            match self.keys {
+                "Home / End" => return "Home / End, Cmd+Up / Cmd+Down".to_string(),
+                "F3 / Shift+F3" => return "Cmd+G / Cmd+Shift+G, F3 / Shift+F3".to_string(),
+                "Escape" => return "Escape, Cmd+Q / Cmd+W".to_string(),
+                _ => {}
+            }
+        }
+        platform_label(self.keys, macos)
+    }
+}
+
 pub const SHORTCUTS: &[Shortcut] = &[
     Shortcut {
         keys: "Ctrl+O",
@@ -301,7 +378,10 @@ pub const SHORTCUTS: &[Shortcut] = &[
         keys: "Ctrl+M",
         action: "New markdown note; the name and the type are chosen when saving",
         section: "Files",
-        bindings: &[(Binding::Ctrl("m"), Command::NewNote)],
+        bindings: &[
+            (Binding::NotMac(&Binding::Ctrl("m")), Command::NewNote),
+            (Binding::Mac(&Binding::CtrlShift("n")), Command::NewNote),
+        ],
     },
     Shortcut {
         keys: "Ctrl+S",
@@ -357,6 +437,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
         bindings: &[
             (Binding::Named(NamedKey::Home), Command::Top),
             (Binding::Named(NamedKey::End), Command::Bottom),
+            (Binding::Mac(&Binding::CtrlNamed(NamedKey::ArrowUp)), Command::Top),
+            (Binding::Mac(&Binding::CtrlNamed(NamedKey::ArrowDown)), Command::Bottom),
         ],
     },
     Shortcut {
@@ -418,6 +500,8 @@ pub const SHORTCUTS: &[Shortcut] = &[
         bindings: &[
             (Binding::ShiftNamed(NamedKey::F3), Command::FindPrev),
             (Binding::Named(NamedKey::F3), Command::FindNext),
+            (Binding::Mac(&Binding::CtrlShift("g")), Command::FindPrev),
+            (Binding::Mac(&Binding::Ctrl("g")), Command::FindNext),
         ],
     },
     Shortcut {
@@ -430,7 +514,10 @@ pub const SHORTCUTS: &[Shortcut] = &[
         keys: "Ctrl+H",
         action: "Find and replace (editing only)",
         section: "Find",
-        bindings: &[(Binding::Ctrl("h"), Command::Replace)],
+        bindings: &[
+            (Binding::NotMac(&Binding::Ctrl("h")), Command::Replace),
+            (Binding::Mac(&Binding::CtrlAlt("f")), Command::Replace),
+        ],
     },
     // Handled by the open search bar and by the sidebar themselves, so
     // no command binding.
@@ -444,7 +531,7 @@ pub const SHORTCUTS: &[Shortcut] = &[
         keys: "Ctrl+G",
         action: "Go to a line: 412, or 412:10 for a column too",
         section: "Find",
-        bindings: &[(Binding::Ctrl("g"), Command::GoToLine)],
+        bindings: &[(Binding::NotMac(&Binding::Ctrl("g")), Command::GoToLine)],
     },
     Shortcut {
         keys: "Ctrl+A",
@@ -704,7 +791,11 @@ pub const SHORTCUTS: &[Shortcut] = &[
         keys: "Escape",
         action: "Close overlay, clear the selection, leave editing, quit",
         section: "Help",
-        bindings: &[(Binding::Named(NamedKey::Escape), Command::Quit)],
+        bindings: &[
+            (Binding::Named(NamedKey::Escape), Command::Quit),
+            (Binding::Mac(&Binding::Ctrl("q")), Command::QuitApp),
+            (Binding::Mac(&Binding::Ctrl("w")), Command::QuitApp),
+        ],
     },
 ];
 
@@ -718,9 +809,7 @@ pub struct Press<'a> {
     pub keycap: &'a Key,
     /// The key's place on the keyboard.
     pub code: PhysicalKey,
-    pub ctrl: bool,
-    pub shift: bool,
-    pub alt: bool,
+    pub mods: Mods,
 }
 
 /// Resolves a key press against the table, for `owner` holding the
@@ -746,15 +835,17 @@ fn command_on(press: Press, owner: KeyOwner, macos: bool) -> Option<Command> {
         typed,
         keycap,
         code,
-        ctrl,
-        shift,
-        alt,
+        mods,
     } = press;
+    let ctrl = mods.chord();
+    let shift = mods.shift;
+    let alt = mods.alt;
     let character = matches!(typed, Key::Character(_));
     // Ctrl and Alt both held with a character key is the left Ctrl+Alt
     // of Windows, the AltGr of a layout: the character stands and no
-    // row runs, by the character or by the key's place.
-    if ctrl && alt && character {
+    // row runs, by the character or by the key's place. On macOS,
+    // Cmd+Option is a standard shortcut modifier (e.g. Cmd+Option+F).
+    if !macos && ctrl && alt && character {
         return None;
     }
     // Option on a Mac gives a key a character of its own. With Shift
@@ -767,7 +858,8 @@ fn command_on(press: Press, owner: KeyOwner, macos: bool) -> Option<Command> {
     if option && shift {
         return None;
     }
-    let latin = latin_key(if option { keycap } else { typed }, code);
+    let use_keycap = macos && alt && character;
+    let latin = latin_key(if use_keycap { keycap } else { typed }, code);
     let key = &latin;
     let plain_option = option && matches!(typed, Key::Character(c) if c.is_ascii());
     let letter =
@@ -780,16 +872,17 @@ fn command_on(press: Press, owner: KeyOwner, macos: bool) -> Option<Command> {
             .filter_map(move |(binding, cmd)| Some((binding.on(macos)?, *cmd)))
     };
     let shifted = bindings().find(|(binding, _)| match binding {
-        Binding::CtrlShift(c) => ctrl && shift && is_char(key, c),
+        Binding::CtrlShift(c) => ctrl && shift && !alt && is_char(key, c),
+        Binding::CtrlAlt(c) => ctrl && alt && !shift && is_char(key, c),
         Binding::ShiftNamed(n) => shift && is_named(key, n),
         Binding::CtrlNamed(n) => ctrl && is_named(key, n),
         Binding::AltNamed(n) => alt && is_named(key, n),
-        Binding::Alt(c) => alt && is_char(key, c),
+        Binding::Alt(c) => alt && !ctrl && is_char(key, c),
         _ => false,
     });
     let plain = || {
         bindings().find(|(binding, _)| match binding {
-            Binding::Ctrl(c) => ctrl && is_char(key, c),
+            Binding::Ctrl(c) => ctrl && !alt && is_char(key, c),
             Binding::Named(n) => is_named(key, n),
             _ => false,
         })
@@ -893,15 +986,26 @@ fn is_named(key: &Key, n: &NamedKey) -> bool {
 }
 
 /// Chord label for the running platform: Ctrl renders as Cmd on macOS,
-/// and back and forward as the Mac's own keys.
+/// Alt as Option, and macOS navigation/deletion/conflict chords as the
+/// Mac's own keys.
 pub fn display(keys: &str) -> String {
     platform_label(keys, cfg!(target_os = "macos"))
 }
 
-fn platform_label(keys: &str, macos: bool) -> String {
+pub fn platform_label(keys: &str, macos: bool) -> String {
     if macos {
         keys.replace("Alt+Left", "Cmd+[")
             .replace("Alt+Right", "Cmd+]")
+            .replace("Ctrl+Left", "Option+Left")
+            .replace("Ctrl+Right", "Option+Right")
+            .replace("Ctrl+Home", "Cmd+Up")
+            .replace("Ctrl+End", "Cmd+Down")
+            .replace("Ctrl+Backspace", "Option+Backspace")
+            .replace("Ctrl+Delete", "Option+Delete")
+            .replace("Ctrl+Minus", "Cmd+Minus")
+            .replace("Ctrl+M", "Cmd+Shift+N")
+            .replace("Ctrl+H", "Cmd+Option+F")
+            .replace("Alt+", "Option+")
             .replace("Ctrl", "Cmd")
     } else {
         keys.to_string()
@@ -980,9 +1084,12 @@ mod tests {
                 typed: key,
                 keycap: key,
                 code,
-                ctrl,
-                shift,
-                alt,
+                mods: Mods {
+                    cmd: ctrl,
+                    ctrl,
+                    shift,
+                    alt,
+                },
             },
             KeyOwner::Text,
             macos,
@@ -1003,9 +1110,11 @@ mod tests {
                 typed: &chr(typed),
                 keycap: &chr(keycap),
                 code: PhysicalKey::Code(code),
-                ctrl: false,
-                shift,
-                alt: true,
+                mods: Mods {
+                    shift,
+                    alt: true,
+                    ..Mods::NONE
+                },
             },
             owner,
             true,
@@ -1404,9 +1513,11 @@ mod tests {
                     typed: &chr(typed),
                     keycap: &chr(typed),
                     code: none,
-                    ctrl: false,
-                    shift,
-                    alt: true,
+                    mods: Mods {
+                        shift,
+                        alt: true,
+                        ..Mods::NONE
+                    },
                 },
                 owner,
                 false,
@@ -1514,9 +1625,10 @@ mod tests {
                     typed: &chr("-"),
                     keycap: &chr("-"),
                     code: none,
-                    ctrl: false,
-                    shift: false,
-                    alt: true,
+                    mods: Mods {
+                        alt: true,
+                        ..Mods::NONE
+                    },
                 },
                 KeyOwner::Search,
                 false,
@@ -1772,7 +1884,7 @@ mod tests {
         );
         assert_eq!(
             platform_label("Alt+Up / Alt+Down", true),
-            "Alt+Up / Alt+Down"
+            "Option+Up / Option+Down"
         );
     }
 
@@ -2206,6 +2318,30 @@ mod tests {
         assert_eq!(platform_label("Ctrl+Shift+C", true), "Cmd+Shift+C");
         assert_eq!(platform_label("Ctrl+T", false), "Ctrl+T");
         assert_eq!(platform_label("F1", true), "F1");
+        assert_eq!(platform_label("Ctrl+Left", true), "Option+Left");
+        assert_eq!(platform_label("Ctrl+Right", true), "Option+Right");
+        assert_eq!(platform_label("Ctrl+Home", true), "Cmd+Up");
+        assert_eq!(platform_label("Ctrl+End", true), "Cmd+Down");
+        assert_eq!(platform_label("Ctrl+Backspace", true), "Option+Backspace");
+        assert_eq!(platform_label("Ctrl+Delete", true), "Option+Delete");
+        assert_eq!(platform_label("Ctrl+M", true), "Cmd+Shift+N");
+        assert_eq!(platform_label("Ctrl+Minus", true), "Cmd+Minus");
+        assert_eq!(platform_label("Ctrl+H", true), "Cmd+Option+F");
+        assert_eq!(platform_label("Alt+R", true), "Option+R");
+
+        let goto = SHORTCUTS
+            .iter()
+            .find(|r| r.keys == "Ctrl+G")
+            .expect("GoToLine row");
+        assert!(!goto.active_on(true), "GoToLine is omitted on macOS");
+        assert!(goto.active_on(false), "GoToLine is active off macOS");
+
+        let esc = SHORTCUTS
+            .iter()
+            .find(|r| r.keys == "Escape")
+            .expect("Escape row");
+        assert_eq!(esc.keys_on(true), "Escape, Cmd+Q / Cmd+W");
+        assert_eq!(esc.keys_on(false), "Escape");
     }
 
     #[test]
@@ -2223,5 +2359,79 @@ mod tests {
             })
             .count();
         assert_eq!(rows, 1, "one row binds Ctrl+U");
+    }
+
+    #[test]
+    fn macos_app_wide_and_reading_mode_shortcuts() {
+        let press_mac = |typed: &Key, keycap: &Key, mods: Mods| {
+            command_on(
+                Press {
+                    typed,
+                    keycap,
+                    code: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+                    mods,
+                },
+                KeyOwner::Text,
+                true,
+            )
+        };
+        let press_other = |typed: &Key, mods: Mods| {
+            command_on(
+                Press {
+                    typed,
+                    keycap: typed,
+                    code: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+                    mods,
+                },
+                KeyOwner::Text,
+                false,
+            )
+        };
+        let cmd = Mods { cmd: true, ..Mods::NONE };
+        let cmd_shift = Mods { cmd: true, shift: true, ..Mods::NONE };
+        let cmd_opt = Mods { cmd: true, alt: true, ..Mods::NONE };
+        let opt = Mods { alt: true, ..Mods::NONE };
+        let ctrl = Mods { cmd: true, ctrl: true, ..Mods::NONE };
+
+        // Reading mode top / bottom
+        let up = Key::Named(NamedKey::ArrowUp);
+        let down = Key::Named(NamedKey::ArrowDown);
+        assert_eq!(press_mac(&up, &up, cmd), Some(Command::Top));
+        assert_eq!(press_mac(&down, &down, cmd), Some(Command::Bottom));
+        assert_eq!(press_other(&up, ctrl), Some(Command::LineUp));
+        assert_eq!(press_other(&down, ctrl), Some(Command::LineDown));
+
+        // Quit / close window
+        let q = Key::Character("q".into());
+        let w = Key::Character("w".into());
+        assert_eq!(press_mac(&q, &q, cmd), Some(Command::QuitApp));
+        assert_eq!(press_mac(&w, &w, cmd), Some(Command::QuitApp));
+        assert_eq!(press_other(&q, ctrl), None);
+        assert_eq!(press_other(&w, ctrl), None);
+
+        // NewNote: Cmd+Shift+N on macOS, freeing Cmd+M
+        let m = Key::Character("m".into());
+        let n = Key::Character("n".into());
+        assert_eq!(press_mac(&n, &n, cmd_shift), Some(Command::NewNote));
+        assert_eq!(press_mac(&m, &m, cmd), None);
+        assert_eq!(press_other(&m, ctrl), Some(Command::NewNote));
+
+        // Replace: Cmd+Option+F on macOS (even when Option+F types 'ƒ'), freeing Cmd+H
+        let h = Key::Character("h".into());
+        let f = Key::Character("f".into());
+        let florin = Key::Character("\u{192}".into());
+        assert_eq!(press_mac(&florin, &f, cmd_opt), Some(Command::Replace));
+        assert_eq!(press_mac(&h, &h, cmd), None);
+        assert_eq!(press_other(&h, ctrl), Some(Command::Replace));
+
+        // FindNext / FindPrev: Cmd+G / Cmd+Shift+G on macOS, GoToLine dropped on macOS
+        let g = Key::Character("g".into());
+        assert_eq!(press_mac(&g, &g, cmd), Some(Command::FindNext));
+        assert_eq!(press_mac(&g, &g, cmd_shift), Some(Command::FindPrev));
+        assert_eq!(press_other(&g, ctrl), Some(Command::GoToLine));
+
+        // Option+Up / Option+Down remain MoveLineUp / MoveLineDown
+        assert_eq!(press_mac(&up, &up, opt), Some(Command::MoveLineUp));
+        assert_eq!(press_mac(&down, &down, opt), Some(Command::MoveLineDown));
     }
 }

@@ -124,7 +124,7 @@ impl Overlay for ExportProgress {
         parts::keys_footer(painter, px, py + rule_y, room, keys, fg);
     }
 
-    fn key(&mut self, key: &Key, _ctrl: bool, _shift: bool) -> OverlayResult {
+    fn key(&mut self, key: &Key, _mods: crate::input::keymap::Mods) -> OverlayResult {
         match &self.state {
             ExportState::Running(_) => match key {
                 Key::Named(NamedKey::Escape) => OverlayResult::Close,
@@ -150,34 +150,36 @@ mod tests {
             done: 0,
             total: 0,
         });
+        let none = crate::input::keymap::Mods::NONE;
         assert!(matches!(
-            p.key(&Key::Character("a".into()), false, false),
+            p.key(&Key::Character("a".into()), none),
             OverlayResult::Open
         ));
         assert!(matches!(
-            p.key(&Key::Named(NamedKey::F1), false, false),
+            p.key(&Key::Named(NamedKey::F1), none),
             OverlayResult::Open
         ));
         assert!(matches!(
-            p.key(&Key::Named(NamedKey::ArrowDown), false, false),
+            p.key(&Key::Named(NamedKey::ArrowDown), none),
             OverlayResult::Open
         ));
         assert!(matches!(
-            p.key(&Key::Named(NamedKey::Escape), false, false),
+            p.key(&Key::Named(NamedKey::Escape), none),
             OverlayResult::Close
         ));
     }
 
     #[test]
     fn a_settled_result_dismisses_on_any_key() {
+        let none = crate::input::keymap::Mods::NONE;
         let mut p = ExportProgress::settled(String::from("3 pages to out.pdf"));
         assert!(matches!(
-            p.key(&Key::Character("a".into()), false, false),
+            p.key(&Key::Character("a".into()), none),
             OverlayResult::Close
         ));
         let mut p = ExportProgress::settled(String::from("3 pages to out.pdf"));
         assert!(matches!(
-            p.key(&Key::Named(NamedKey::Escape), false, false),
+            p.key(&Key::Named(NamedKey::Escape), none),
             OverlayResult::Close
         ));
     }

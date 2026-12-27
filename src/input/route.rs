@@ -112,8 +112,9 @@ impl Held {
 /// The key and the Alt that the readers of a press get.
 #[derive(Debug, Clone, Copy)]
 pub struct Keys<'a> {
-    /// Alt held, and off for a character typed with Option on a Mac.
-    pub alt: bool,
+    /// Modifiers for a field and the editor, with `alt` off for a
+    /// character typed with Option on a Mac.
+    pub mods: keymap::Mods,
     /// The key of a field and of the editor.
     pub key: &'a Key,
     /// The key of a dialog.
@@ -133,20 +134,21 @@ pub struct Keys<'a> {
 pub fn keys<'a>(
     typed: &'a Key,
     latin: &'a Key,
-    ctrl: bool,
-    alt: bool,
+    mods: keymap::Mods,
     claimed: bool,
     mac: bool,
 ) -> Keys<'a> {
-    let alt = alt && !keymap::alt_typing(typed, ctrl, alt, claimed, mac);
-    let key = if keymap::chord_held(ctrl, alt) {
+    let chord = mods.chord();
+    let alt = mods.alt && !keymap::alt_typing(typed, chord, mods.alt, claimed, mac);
+    let mods = keymap::Mods { alt, ..mods };
+    let key = if keymap::chord_held(chord, alt) {
         latin
     } else {
         typed
     };
-    let panel_key = if ctrl && !alt { latin } else { typed };
+    let panel_key = if chord && !alt { latin } else { typed };
     Keys {
-        alt,
+        mods,
         key,
         panel_key,
     }
@@ -321,9 +323,12 @@ mod tests {
                 typed,
                 keycap: typed,
                 code: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
-                ctrl,
-                shift,
-                alt: false,
+                mods: keymap::Mods {
+                    cmd: ctrl,
+                    ctrl,
+                    shift,
+                    alt: false,
+                },
             },
             owner,
         )
@@ -489,20 +494,29 @@ mod tests {
         );
     }
 
+    fn mods(ctrl: bool, alt: bool) -> keymap::Mods {
+        keymap::Mods {
+            cmd: ctrl,
+            ctrl,
+            shift: false,
+            alt,
+        }
+    }
+
     #[test]
     fn a_field_and_the_editor_get_the_latin_key_with_one_modifier_held() {
         let typed = chr("\u{441}");
         let latin = chr("c");
         let mac = false;
-        let plain = keys(&typed, &latin, false, false, false, mac);
-        assert_eq!((plain.key, plain.alt), (&typed, false), "a bare press");
-        let ctrl = keys(&typed, &latin, true, false, true, mac);
-        assert_eq!((ctrl.key, ctrl.alt), (&latin, false), "Ctrl alone");
-        let alt = keys(&typed, &latin, false, true, false, mac);
-        assert_eq!((alt.key, alt.alt), (&latin, true), "Alt alone");
-        let altgr = keys(&typed, &latin, true, true, false, mac);
+        let plain = keys(&typed, &latin, mods(false, false), false, mac);
+        assert_eq!((plain.key, plain.mods.alt), (&typed, false), "a bare press");
+        let ctrl = keys(&typed, &latin, mods(true, false), true, mac);
+        assert_eq!((ctrl.key, ctrl.mods.alt), (&latin, false), "Ctrl alone");
+        let alt = keys(&typed, &latin, mods(false, true), false, mac);
+        assert_eq!((alt.key, alt.mods.alt), (&latin, true), "Alt alone");
+        let altgr = keys(&typed, &latin, mods(true, true), false, mac);
         assert_eq!(
-            (altgr.key, altgr.alt),
+            (altgr.key, altgr.mods.alt),
             (&typed, true),
             "Ctrl and Alt, an AltGr character on Windows"
         );
@@ -514,20 +528,20 @@ mod tests {
         let latin = chr("c");
         let mac = false;
         assert_eq!(
-            keys(&typed, &latin, false, false, false, mac).panel_key,
+            keys(&typed, &latin, mods(false, false), false, mac).panel_key,
             &typed
         );
         assert_eq!(
-            keys(&typed, &latin, true, false, true, mac).panel_key,
+            keys(&typed, &latin, mods(true, false), true, mac).panel_key,
             &latin
         );
         assert_eq!(
-            keys(&typed, &latin, false, true, false, mac).panel_key,
+            keys(&typed, &latin, mods(false, true), false, mac).panel_key,
             &typed,
             "its fields insert a character with Alt held"
         );
         assert_eq!(
-            keys(&typed, &latin, true, true, false, mac).panel_key,
+            keys(&typed, &latin, mods(true, true), false, mac).panel_key,
             &typed
         );
     }
@@ -537,21 +551,35 @@ mod tests {
         let typed = chr("\u{2202}");
         let latin = chr("d");
         let mac = true;
-        let typing = keys(&typed, &latin, false, true, false, mac);
+        let typing = keys(&typed, &latin, mods(false, true), false, mac);
         assert_eq!(
-            (typing.key, typing.panel_key, typing.alt),
+            (typing.key, typing.panel_key, typing.mods.alt),
             (&typed, &typed, false),
             "Option+D types its character"
         );
-        let claimed = keys(&typed, &latin, false, true, true, mac);
-        assert!(claimed.alt, "a chord of the keymap claims the key");
-        let elsewhere = keys(&typed, &latin, false, true, false, !mac);
-        assert!(elsewhere.alt, "on Linux and Windows Alt stays");
+        let claimed = keys(&typed, &latin, mods(false, true), true, mac);
+        assert!(claimed.mods.alt, "a chord of the keymap claims the key");
+        let elsewhere = keys(&typed, &latin, mods(false, true), false, !mac);
+        assert!(elsewhere.mods.alt, "on Linux and Windows Alt stays");
         let enter = named(NamedKey::Enter);
         assert!(
-            keys(&enter, &enter, false, true, false, mac).alt,
+            keys(&enter, &enter, mods(false, true), false, mac).mods.alt,
             "a named key types nothing"
         );
+        for key in [
+            NamedKey::ArrowLeft,
+            NamedKey::ArrowRight,
+            NamedKey::Backspace,
+            NamedKey::Delete,
+        ] {
+            let named_key = named(key);
+            assert!(
+                keys(&named_key, &named_key, mods(false, true), false, mac)
+                    .mods
+                    .alt,
+                "Option+{key:?} keeps alt for word navigation/deletion"
+            );
+        }
     }
 
     #[test]
@@ -992,6 +1020,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(cases, 2 * 3 * 2 * 2 * 2 * 3 * 32 * 69);
+        assert_eq!(cases, 2 * 3 * 2 * 2 * 2 * 3 * 32 * (Command::ALL.len() + 1));
     }
 }

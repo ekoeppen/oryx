@@ -133,9 +133,22 @@ impl TextField {
     /// report `Ignored` so the owner can act on them; every key a text
     /// box answers is claimed here, at the ends of the text included,
     /// so it never reaches the owner's document.
-    pub fn key(&mut self, key: &Key, ctrl: bool, shift: bool) -> Edit {
+    pub fn key(&mut self, key: &Key, mods: crate::input::keymap::Mods) -> Edit {
+        self.key_on(key, mods, cfg!(target_os = "macos"))
+    }
+
+    /// Platform-parameterized key handler so macOS and non-macOS navigation
+    /// and deletion bindings can be unit-tested on any host.
+    pub(crate) fn key_on(
+        &mut self,
+        key: &Key,
+        mods: crate::input::keymap::Mods,
+        macos: bool,
+    ) -> Edit {
+        let chord = mods.chord();
+        let shift = mods.shift;
         match key {
-            Key::Character(c) if ctrl => {
+            Key::Character(c) if chord => {
                 if c.eq_ignore_ascii_case("a") {
                     self.select_all();
                     Edit::Handled
@@ -151,18 +164,48 @@ impl TextField {
                     Edit::Ignored
                 }
             }
-            Key::Character(c) => self.insert_text(c.as_str()),
-            Key::Named(NamedKey::Space) => self.insert_text(" "),
-            Key::Named(NamedKey::Backspace) if ctrl => self.delete(Step::WordBack),
-            Key::Named(NamedKey::Delete) if ctrl => self.delete(Step::WordForward),
-            Key::Named(NamedKey::Backspace) => self.delete(Step::Back),
-            Key::Named(NamedKey::Delete) => self.delete(Step::Forward),
-            // Ctrl with an arrow jumps a word; with Home or End it
-            // means the plain key, one line having no farther to go.
-            Key::Named(NamedKey::ArrowLeft) if ctrl => self.move_caret(Motion::WordLeft, shift),
-            Key::Named(NamedKey::ArrowRight) if ctrl => self.move_caret(Motion::WordRight, shift),
-            Key::Named(NamedKey::ArrowLeft) => self.move_caret(Motion::Left, shift),
-            Key::Named(NamedKey::ArrowRight) => self.move_caret(Motion::Right, shift),
+            Key::Character(c) if !mods.alt => self.insert_text(c.as_str()),
+            Key::Named(NamedKey::Space) if !chord && !mods.alt => self.insert_text(" "),
+            Key::Named(NamedKey::Backspace) if macos && mods.cmd => self.delete(Step::LineStart),
+            Key::Named(NamedKey::Delete) if macos && mods.cmd => self.delete(Step::LineEnd),
+            Key::Named(NamedKey::Backspace) if macos && mods.alt => self.delete(Step::WordBack),
+            Key::Named(NamedKey::Delete) if macos && mods.alt => self.delete(Step::WordForward),
+            Key::Named(NamedKey::Backspace) if !macos && chord => self.delete(Step::WordBack),
+            Key::Named(NamedKey::Delete) if !macos && chord => self.delete(Step::WordForward),
+            Key::Named(NamedKey::Backspace) if !mods.ctrl => self.delete(Step::Back),
+            Key::Named(NamedKey::Delete) if !mods.ctrl => self.delete(Step::Forward),
+            // On macOS, Cmd+Arrow jumps to line ends and Option+Arrow jumps
+            // by word. Elsewhere, Ctrl+Arrow jumps by word.
+            Key::Named(NamedKey::ArrowLeft) if macos && mods.cmd => {
+                self.move_caret(Motion::Start, shift)
+            }
+            Key::Named(NamedKey::ArrowRight) if macos && mods.cmd => {
+                self.move_caret(Motion::End, shift)
+            }
+            Key::Named(NamedKey::ArrowUp) if macos && mods.cmd && !mods.alt => {
+                self.move_caret(Motion::Start, shift)
+            }
+            Key::Named(NamedKey::ArrowDown) if macos && mods.cmd && !mods.alt => {
+                self.move_caret(Motion::End, shift)
+            }
+            Key::Named(NamedKey::ArrowLeft) if macos && mods.alt => {
+                self.move_caret(Motion::WordLeft, shift)
+            }
+            Key::Named(NamedKey::ArrowRight) if macos && mods.alt => {
+                self.move_caret(Motion::WordRight, shift)
+            }
+            Key::Named(NamedKey::ArrowLeft) if !macos && chord => {
+                self.move_caret(Motion::WordLeft, shift)
+            }
+            Key::Named(NamedKey::ArrowRight) if !macos && chord => {
+                self.move_caret(Motion::WordRight, shift)
+            }
+            Key::Named(NamedKey::ArrowLeft) if !mods.ctrl && !mods.alt => {
+                self.move_caret(Motion::Left, shift)
+            }
+            Key::Named(NamedKey::ArrowRight) if !mods.ctrl && !mods.alt => {
+                self.move_caret(Motion::Right, shift)
+            }
             Key::Named(NamedKey::Home) => self.move_caret(Motion::Start, shift),
             Key::Named(NamedKey::End) => self.move_caret(Motion::End, shift),
             _ => Edit::Ignored,
@@ -308,6 +351,8 @@ impl TextField {
             Step::WordForward => {
                 (caret < self.text.len()).then(|| caret..word_right(&self.text, caret))
             }
+            Step::LineStart => (caret > 0).then(|| 0..caret),
+            Step::LineEnd => (caret < self.text.len()).then(|| caret..self.text.len()),
         };
         match range {
             Some(range) => {
@@ -434,6 +479,8 @@ enum Step {
     Forward,
     WordBack,
     WordForward,
+    LineStart,
+    LineEnd,
 }
 
 enum Motion {
@@ -448,6 +495,16 @@ enum Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::keymap::Mods;
+
+    fn m(ctrl: bool, shift: bool) -> Mods {
+        Mods {
+            cmd: ctrl,
+            ctrl,
+            shift,
+            alt: false,
+        }
+    }
     use std::time::Duration;
     use winit::keyboard::SmolStr;
 
@@ -497,28 +554,34 @@ mod tests {
     fn ctrl_arrows_jump_words_and_ctrl_home_and_end_reach_the_ends() {
         let mut f = field_at("hello big world", 7);
         assert_eq!(
-            f.key(&named(NamedKey::ArrowLeft), true, false),
+            f.key_on(&named(NamedKey::ArrowLeft), m(true, false), false),
             Edit::Handled
         );
         assert_eq!(f.caret(), 6, "back to the start of big");
         assert_eq!(
-            f.key(&named(NamedKey::ArrowLeft), true, false),
+            f.key_on(&named(NamedKey::ArrowLeft), m(true, false), false),
             Edit::Handled
         );
         assert_eq!(f.caret(), 0);
         assert_eq!(
-            f.key(&named(NamedKey::ArrowLeft), true, false),
+            f.key_on(&named(NamedKey::ArrowLeft), m(true, false), false),
             Edit::Handled
         );
         assert_eq!(f.caret(), 0, "claimed at the start, so nothing leaks");
         assert_eq!(
-            f.key(&named(NamedKey::ArrowRight), true, false),
+            f.key_on(&named(NamedKey::ArrowRight), m(true, false), false),
             Edit::Handled
         );
         assert_eq!(f.caret(), 5, "to the end of hello");
-        assert_eq!(f.key(&named(NamedKey::End), true, false), Edit::Handled);
+        assert_eq!(
+            f.key_on(&named(NamedKey::End), m(true, false), false),
+            Edit::Handled
+        );
         assert_eq!(f.caret(), 15);
-        assert_eq!(f.key(&named(NamedKey::Home), true, false), Edit::Handled);
+        assert_eq!(
+            f.key_on(&named(NamedKey::Home), m(true, false), false),
+            Edit::Handled
+        );
         assert_eq!(f.caret(), 0);
         assert_eq!(f.selection(), None);
     }
@@ -527,24 +590,24 @@ mod tests {
     fn ctrl_shift_arrows_and_ends_select_words() {
         let mut f = field_at("hello big world", 6);
         assert_eq!(
-            f.key(&named(NamedKey::ArrowRight), true, true),
+            f.key_on(&named(NamedKey::ArrowRight), m(true, true), false),
             Edit::Handled
         );
         assert_eq!(f.selected_text(), "big");
         assert_eq!(
-            f.key(&named(NamedKey::ArrowRight), true, true),
+            f.key_on(&named(NamedKey::ArrowRight), m(true, true), false),
             Edit::Handled
         );
         assert_eq!(f.selected_text(), "big world");
         assert_eq!(
-            f.key(&named(NamedKey::ArrowLeft), true, true),
+            f.key_on(&named(NamedKey::ArrowLeft), m(true, true), false),
             Edit::Handled
         );
         assert_eq!(f.selected_text(), "big ");
         let mut g = field_at("hello big world", 9);
-        g.key(&named(NamedKey::Home), true, true);
+        g.key_on(&named(NamedKey::Home), m(true, true), false);
         assert_eq!(g.selected_text(), "hello big");
-        g.key(&named(NamedKey::End), true, true);
+        g.key_on(&named(NamedKey::End), m(true, true), false);
         assert_eq!(g.selected_text(), " world", "the anchor stays");
     }
 
@@ -552,12 +615,15 @@ mod tests {
     fn ctrl_backspace_removes_a_joined_emoji_whole() {
         let mut f = field_at("x \u{1f469}\u{200d}\u{1f4bb}", 13);
         assert_eq!(
-            f.key(&named(NamedKey::Backspace), true, false),
+            f.key_on(&named(NamedKey::Backspace), m(true, false), false),
             Edit::Changed
         );
         assert_eq!(f.text(), "x ", "no joiner left behind");
         let mut g = field_at("\u{1f469}\u{200d}\u{1f4bb} x", 0);
-        assert_eq!(g.key(&named(NamedKey::Delete), true, false), Edit::Changed);
+        assert_eq!(
+            g.key_on(&named(NamedKey::Delete), m(true, false), false),
+            Edit::Changed
+        );
         assert_eq!(g.text(), " x");
     }
 
@@ -565,43 +631,141 @@ mod tests {
     fn ctrl_backspace_and_ctrl_delete_remove_a_word() {
         let mut f = field_at("hello big world", 9);
         assert_eq!(
-            f.key(&named(NamedKey::Backspace), true, false),
+            f.key_on(&named(NamedKey::Backspace), m(true, false), false),
             Edit::Changed
         );
         assert_eq!(f.text(), "hello  world");
         assert_eq!(f.caret(), 6);
-        assert_eq!(f.key(&named(NamedKey::Delete), true, false), Edit::Changed);
+        assert_eq!(
+            f.key_on(&named(NamedKey::Delete), m(true, false), false),
+            Edit::Changed
+        );
         assert_eq!(f.text(), "hello ");
         assert_eq!(f.caret(), 6);
         assert_eq!(
-            f.key(&named(NamedKey::Delete), true, false),
+            f.key_on(&named(NamedKey::Delete), m(true, false), false),
             Edit::Handled,
             "nothing after"
         );
         let mut g = field_at("ab", 0);
         assert_eq!(
-            g.key(&named(NamedKey::Backspace), true, false),
+            g.key_on(&named(NamedKey::Backspace), m(true, false), false),
             Edit::Handled,
             "nothing before"
         );
         let mut h = TextField::new("hello world");
         h.select_all();
         assert_eq!(
-            h.key(&named(NamedKey::Backspace), true, false),
+            h.key_on(&named(NamedKey::Backspace), m(true, false), false),
             Edit::Changed
         );
         assert_eq!(h.text(), "", "a selection goes whole, word or not");
     }
 
     #[test]
+    fn macos_option_and_cmd_arrows_move_and_select() {
+        let opt = Mods {
+            alt: true,
+            ..Mods::NONE
+        };
+        let opt_shift = Mods {
+            alt: true,
+            shift: true,
+            ..Mods::NONE
+        };
+        let cmd = Mods {
+            cmd: true,
+            ..Mods::NONE
+        };
+        let cmd_shift = Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::NONE
+        };
+
+        let mut f = field_at("hello big world", 7);
+        assert_eq!(f.key_on(&named(NamedKey::ArrowLeft), opt, true), Edit::Handled);
+        assert_eq!(f.caret(), 6, "Option+Left jumps to start of word");
+        assert_eq!(f.key_on(&named(NamedKey::ArrowRight), opt, true), Edit::Handled);
+        assert_eq!(f.caret(), 9, "Option+Right jumps to end of word");
+        assert_eq!(f.key_on(&named(NamedKey::ArrowLeft), cmd, true), Edit::Handled);
+        assert_eq!(f.caret(), 0, "Cmd+Left jumps to start");
+        assert_eq!(f.key_on(&named(NamedKey::ArrowRight), cmd, true), Edit::Handled);
+        assert_eq!(f.caret(), 15, "Cmd+Right jumps to end");
+        assert_eq!(f.key_on(&named(NamedKey::ArrowUp), cmd, true), Edit::Handled);
+        assert_eq!(f.caret(), 0, "Cmd+Up jumps to start");
+        assert_eq!(f.key_on(&named(NamedKey::ArrowDown), cmd, true), Edit::Handled);
+        assert_eq!(f.caret(), 15, "Cmd+Down jumps to end");
+
+        let mut g = field_at("hello big world", 6);
+        assert_eq!(
+            g.key_on(&named(NamedKey::ArrowRight), opt_shift, true),
+            Edit::Handled
+        );
+        assert_eq!(g.selected_text(), "big");
+        assert_eq!(
+            g.key_on(&named(NamedKey::ArrowRight), cmd_shift, true),
+            Edit::Handled
+        );
+        assert_eq!(g.selected_text(), "big world");
+        assert_eq!(
+            g.key_on(&named(NamedKey::ArrowLeft), cmd_shift, true),
+            Edit::Handled
+        );
+        assert_eq!(g.selected_text(), "hello ");
+    }
+
+    #[test]
+    fn macos_option_and_cmd_delete_words_and_lines() {
+        let opt = Mods {
+            alt: true,
+            ..Mods::NONE
+        };
+        let cmd = Mods {
+            cmd: true,
+            ..Mods::NONE
+        };
+
+        let mut f = field_at("hello big world", 9);
+        assert_eq!(
+            f.key_on(&named(NamedKey::Backspace), opt, true),
+            Edit::Changed
+        );
+        assert_eq!(f.text(), "hello  world", "Option+Backspace deletes word back");
+        assert_eq!(f.caret(), 6);
+        assert_eq!(f.key_on(&named(NamedKey::Delete), opt, true), Edit::Changed);
+        assert_eq!(f.text(), "hello ", "Option+Delete deletes word forward");
+
+        let mut g = field_at("hello big world", 9);
+        assert_eq!(
+            g.key_on(&named(NamedKey::Backspace), cmd, true),
+            Edit::Changed
+        );
+        assert_eq!(g.text(), " world", "Cmd+Backspace deletes to line start");
+        assert_eq!(g.caret(), 0);
+        assert_eq!(
+            g.key_on(&named(NamedKey::Backspace), cmd, true),
+            Edit::Handled,
+            "Cmd+Backspace at start is claimed"
+        );
+        assert_eq!(g.key_on(&named(NamedKey::Delete), cmd, true), Edit::Changed);
+        assert_eq!(g.text(), "", "Cmd+Delete deletes to line end");
+        assert_eq!(
+            g.key_on(&named(NamedKey::Delete), cmd, true),
+            Edit::Handled,
+            "Cmd+Delete at end is claimed"
+        );
+    }
+
+    #[test]
     fn ctrl_y_redoes_like_ctrl_shift_z() {
         let mut f = field_at("ab", 2);
-        f.key(&ch("c"), false, false);
-        assert_eq!(f.key(&ch("z"), true, false), Edit::Changed);
-        assert_eq!(f.key(&ch("y"), true, false), Edit::Changed);
+        f.key(&ch("c"), m(false, false));
+        assert_eq!(f.key(&ch("z"), m(true, false)), Edit::Changed);
+        assert_eq!(f.key(&ch("y"), m(true, false)), Edit::Changed);
         assert_eq!(f.text(), "abc");
         assert_eq!(
-            f.key(&ch("y"), true, false),
+            f.key(&ch("y"), m(true, false)),
             Edit::Ignored,
             "nothing left to redo"
         );
@@ -635,12 +799,12 @@ mod tests {
     #[test]
     fn undo_restores_text_and_caret_and_redo_returns() {
         let mut f = field_at("ab", 2);
-        assert_eq!(f.key(&ch("c"), false, false), Edit::Changed);
+        assert_eq!(f.key(&ch("c"), m(false, false)), Edit::Changed);
         assert_eq!(f.text(), "abc");
-        assert_eq!(f.key(&ch("z"), true, false), Edit::Changed);
+        assert_eq!(f.key(&ch("z"), m(true, false)), Edit::Changed);
         assert_eq!(f.text(), "ab");
         assert_eq!(f.caret(), 2);
-        assert_eq!(f.key(&ch("z"), true, true), Edit::Changed);
+        assert_eq!(f.key(&ch("z"), m(true, true)), Edit::Changed);
         assert_eq!(f.text(), "abc");
         assert_eq!(f.caret(), 3);
     }
@@ -648,7 +812,7 @@ mod tests {
     #[test]
     fn undo_with_no_history_is_not_claimed() {
         let mut f = field_at("ab", 2);
-        assert_eq!(f.key(&ch("z"), true, false), Edit::Ignored);
+        assert_eq!(f.key(&ch("z"), m(true, false)), Edit::Ignored);
         assert_eq!(f.text(), "ab");
     }
 
@@ -656,27 +820,27 @@ mod tests {
     fn a_paste_undoes_as_one_unit() {
         let mut f = TextField::new("");
         assert_eq!(f.insert("hello"), Edit::Changed);
-        assert_eq!(f.key(&ch("z"), true, false), Edit::Changed);
+        assert_eq!(f.key(&ch("z"), m(true, false)), Edit::Changed);
         assert_eq!(f.text(), "");
     }
 
     #[test]
     fn a_new_edit_clears_the_redo_stack() {
         let mut f = field_at("ab", 2);
-        f.key(&ch("c"), false, false);
-        f.key(&ch("z"), true, false);
-        f.key(&ch("d"), false, false);
+        f.key(&ch("c"), m(false, false));
+        f.key(&ch("z"), m(true, false));
+        f.key(&ch("d"), m(false, false));
         assert_eq!(f.text(), "abd");
-        assert_eq!(f.key(&ch("z"), true, true), Edit::Ignored);
+        assert_eq!(f.key(&ch("z"), m(true, true)), Edit::Ignored);
         assert_eq!(f.text(), "abd");
     }
 
     #[test]
     fn set_text_resets_the_history() {
         let mut f = field_at("ab", 2);
-        f.key(&ch("c"), false, false);
+        f.key(&ch("c"), m(false, false));
         f.set_text("fresh");
-        assert_eq!(f.key(&ch("z"), true, false), Edit::Ignored);
+        assert_eq!(f.key(&ch("z"), m(true, false)), Edit::Ignored);
         assert_eq!(f.text(), "fresh");
     }
 
@@ -687,14 +851,14 @@ mod tests {
         assert_eq!(f.delete_selection(), Edit::Changed);
         assert_eq!(f.text(), "");
         assert_eq!(f.delete_selection(), Edit::Handled);
-        assert_eq!(f.key(&ch("z"), true, false), Edit::Changed);
+        assert_eq!(f.key(&ch("z"), m(true, false)), Edit::Changed);
         assert_eq!(f.text(), "hello");
     }
 
     #[test]
     fn typing_inserts_at_the_caret() {
         let mut f = field_at("hello", 2);
-        assert_eq!(f.key(&ch("X"), false, false), Edit::Changed);
+        assert_eq!(f.key(&ch("X"), m(false, false)), Edit::Changed);
         assert_eq!(f.text(), "heXllo");
         assert_eq!(f.caret(), 3);
     }
@@ -702,7 +866,7 @@ mod tests {
     #[test]
     fn space_arrives_as_a_named_key_and_still_types() {
         let mut f = field_at("ab", 1);
-        assert_eq!(f.key(&named(NamedKey::Space), false, false), Edit::Changed);
+        assert_eq!(f.key(&named(NamedKey::Space), m(false, false)), Edit::Changed);
         assert_eq!(f.text(), "a b");
         assert_eq!(f.caret(), 2);
     }
@@ -711,7 +875,7 @@ mod tests {
     fn typing_replaces_the_selection() {
         let mut f = TextField::new("hello");
         f.select_all();
-        assert_eq!(f.key(&ch("z"), false, false), Edit::Changed);
+        assert_eq!(f.key(&ch("z"), m(false, false)), Edit::Changed);
         assert_eq!(f.text(), "z");
         assert_eq!(f.caret(), 1);
         assert_eq!(f.selection(), None);
@@ -721,7 +885,7 @@ mod tests {
     fn backspace_removes_the_character_before_the_caret() {
         let mut f = field_at("hello", 3);
         assert_eq!(
-            f.key(&named(NamedKey::Backspace), false, false),
+            f.key(&named(NamedKey::Backspace), m(false, false)),
             Edit::Changed
         );
         assert_eq!(f.text(), "helo");
@@ -732,7 +896,7 @@ mod tests {
     fn backspace_at_the_start_is_claimed_but_changes_nothing() {
         let mut f = field_at("hello", 0);
         assert_eq!(
-            f.key(&named(NamedKey::Backspace), false, false),
+            f.key(&named(NamedKey::Backspace), m(false, false)),
             Edit::Handled,
             "claimed, so it never reaches the global keymap"
         );
@@ -743,11 +907,11 @@ mod tests {
     fn backspace_and_delete_remove_a_selection_and_nothing_else() {
         let mut f = TextField::new("hello");
         f.set_caret(1);
-        f.key(&named(NamedKey::ArrowRight), false, true);
-        f.key(&named(NamedKey::ArrowRight), false, true);
+        f.key(&named(NamedKey::ArrowRight), m(false, true));
+        f.key(&named(NamedKey::ArrowRight), m(false, true));
         assert_eq!(f.selected_text(), "el");
         assert_eq!(
-            f.key(&named(NamedKey::Backspace), false, false),
+            f.key(&named(NamedKey::Backspace), m(false, false)),
             Edit::Changed
         );
         assert_eq!(f.text(), "hlo");
@@ -756,16 +920,16 @@ mod tests {
 
         let mut g = TextField::new("hello");
         g.select_all();
-        assert_eq!(g.key(&named(NamedKey::Delete), false, false), Edit::Changed);
+        assert_eq!(g.key(&named(NamedKey::Delete), m(false, false)), Edit::Changed);
         assert_eq!(g.text(), "");
     }
 
     #[test]
     fn delete_removes_the_character_after_the_caret_and_stops_at_the_end() {
         let mut f = field_at("hello", 4);
-        assert_eq!(f.key(&named(NamedKey::Delete), false, false), Edit::Changed);
+        assert_eq!(f.key(&named(NamedKey::Delete), m(false, false)), Edit::Changed);
         assert_eq!(f.text(), "hell");
-        assert_eq!(f.key(&named(NamedKey::Delete), false, false), Edit::Handled);
+        assert_eq!(f.key(&named(NamedKey::Delete), m(false, false)), Edit::Handled);
         assert_eq!(f.text(), "hell");
     }
 
@@ -773,11 +937,11 @@ mod tests {
     fn arrows_step_whole_characters_over_multibyte_text() {
         // 'é' is two bytes, '🦌' is four.
         let mut f = field_at("é🦌e", 0);
-        f.key(&named(NamedKey::ArrowRight), false, false);
+        f.key(&named(NamedKey::ArrowRight), m(false, false));
         assert_eq!(f.caret(), 2);
-        f.key(&named(NamedKey::ArrowRight), false, false);
+        f.key(&named(NamedKey::ArrowRight), m(false, false));
         assert_eq!(f.caret(), 6);
-        f.key(&named(NamedKey::ArrowLeft), false, false);
+        f.key(&named(NamedKey::ArrowLeft), m(false, false));
         assert_eq!(f.caret(), 2);
         assert!(f.text().is_char_boundary(f.caret()));
     }
@@ -786,13 +950,13 @@ mod tests {
     fn arrows_clamp_at_both_ends() {
         let mut f = field_at("ab", 0);
         assert_eq!(
-            f.key(&named(NamedKey::ArrowLeft), false, false),
+            f.key(&named(NamedKey::ArrowLeft), m(false, false)),
             Edit::Handled
         );
         assert_eq!(f.caret(), 0);
         f.set_caret(2);
         assert_eq!(
-            f.key(&named(NamedKey::ArrowRight), false, false),
+            f.key(&named(NamedKey::ArrowRight), m(false, false)),
             Edit::Handled
         );
         assert_eq!(f.caret(), 2);
@@ -803,7 +967,7 @@ mod tests {
         let mut f = TextField::new("hello");
         f.select_all();
         assert_eq!(
-            f.key(&named(NamedKey::ArrowLeft), false, false),
+            f.key(&named(NamedKey::ArrowLeft), m(false, false)),
             Edit::Handled
         );
         assert_eq!(f.caret(), 0, "left collapses to the start");
@@ -811,7 +975,7 @@ mod tests {
 
         let mut g = TextField::new("hello");
         g.select_all();
-        g.key(&named(NamedKey::ArrowRight), false, false);
+        g.key(&named(NamedKey::ArrowRight), m(false, false));
         assert_eq!(g.caret(), 5, "right collapses to the end");
         assert_eq!(g.selection(), None);
     }
@@ -820,15 +984,15 @@ mod tests {
     fn shift_arrows_extend_and_shrink_the_selection() {
         let mut f = field_at("hello", 2);
         assert_eq!(
-            f.key(&named(NamedKey::ArrowRight), false, true),
+            f.key(&named(NamedKey::ArrowRight), m(false, true)),
             Edit::Handled
         );
         assert_eq!(f.selection(), Some(2..3));
-        f.key(&named(NamedKey::ArrowRight), false, true);
+        f.key(&named(NamedKey::ArrowRight), m(false, true));
         assert_eq!(f.selected_text(), "ll");
-        f.key(&named(NamedKey::ArrowLeft), false, true);
+        f.key(&named(NamedKey::ArrowLeft), m(false, true));
         assert_eq!(f.selected_text(), "l");
-        f.key(&named(NamedKey::ArrowLeft), false, true);
+        f.key(&named(NamedKey::ArrowLeft), m(false, true));
         assert_eq!(
             f.selection(),
             None,
@@ -839,31 +1003,31 @@ mod tests {
     #[test]
     fn home_and_end_move_the_caret_and_shift_selects_to_them() {
         let mut f = field_at("hello", 2);
-        assert_eq!(f.key(&named(NamedKey::Home), false, false), Edit::Handled);
+        assert_eq!(f.key(&named(NamedKey::Home), m(false, false)), Edit::Handled);
         assert_eq!(f.caret(), 0);
-        assert_eq!(f.key(&named(NamedKey::End), false, false), Edit::Handled);
+        assert_eq!(f.key(&named(NamedKey::End), m(false, false)), Edit::Handled);
         assert_eq!(f.caret(), 5);
 
         let mut g = field_at("hello", 2);
-        g.key(&named(NamedKey::Home), false, true);
+        g.key(&named(NamedKey::Home), m(false, true));
         assert_eq!(g.selected_text(), "he");
-        g.key(&named(NamedKey::End), false, true);
+        g.key(&named(NamedKey::End), m(false, true));
         assert_eq!(g.selected_text(), "llo");
     }
 
     #[test]
     fn ctrl_a_selects_everything() {
         let mut f = field_at("hello", 2);
-        assert_eq!(f.key(&ch("a"), true, false), Edit::Handled);
+        assert_eq!(f.key(&ch("a"), m(true, false)), Edit::Handled);
         assert_eq!(f.selected_text(), "hello");
-        assert_eq!(f.key(&ch("A"), true, false), Edit::Handled, "case ignored");
+        assert_eq!(f.key(&ch("A"), m(true, false)), Edit::Handled, "case ignored");
     }
 
     #[test]
     fn other_ctrl_chords_are_left_to_the_owner() {
         let mut f = field_at("hello", 2);
         for c in ["c", "v", "x"] {
-            assert_eq!(f.key(&ch(c), true, false), Edit::Ignored, "ctrl+{c}");
+            assert_eq!(f.key(&ch(c), m(true, false)), Edit::Ignored, "ctrl+{c}");
         }
         assert_eq!(f.text(), "hello", "no ctrl chord types a character");
     }
@@ -871,8 +1035,8 @@ mod tests {
     #[test]
     fn enter_and_escape_are_left_to_the_owner() {
         let mut f = field_at("hello", 2);
-        assert_eq!(f.key(&named(NamedKey::Enter), false, false), Edit::Ignored);
-        assert_eq!(f.key(&named(NamedKey::Escape), false, false), Edit::Ignored);
+        assert_eq!(f.key(&named(NamedKey::Enter), m(false, false)), Edit::Ignored);
+        assert_eq!(f.key(&named(NamedKey::Escape), m(false, false)), Edit::Ignored);
     }
 
     #[test]

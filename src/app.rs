@@ -130,19 +130,83 @@ const OCCURRENCES_PAUSE: Duration = Duration::from_millis(150);
 /// The window icon raster produced by the build script.
 const ICON_64: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/icon_64.rgba"));
 
+/// The modifier keys held for a key press or pointer gesture.
+fn key_mods(modifiers: ModifiersState) -> keymap::Mods {
+    keymap::Mods::from_winit(modifiers, cfg!(target_os = "macos"))
+}
+
 /// Whether the chord modifier is held: Control on every platform, and
 /// on macOS the Command key as well, which the F1 page and the README
 /// show as Cmd.
 fn chord_key(modifiers: ModifiersState) -> bool {
-    chord_pressed(
-        modifiers.control_key(),
-        modifiers.super_key(),
-        cfg!(target_os = "macos"),
-    )
+    key_mods(modifiers).chord()
 }
 
-fn chord_pressed(control: bool, command: bool, macos: bool) -> bool {
-    control || (macos && command)
+/// Editor navigation and deletion chords handled directly by `edit_key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditAction {
+    Move(Motion),
+    DeleteWordBack,
+    DeleteWordForward,
+    DeleteLineStart,
+    DeleteLineEnd,
+}
+
+/// Maps a modifier+key chord to an editor navigation or deletion action,
+/// parameterized by `macos` so both platforms can be unit-tested on any host.
+fn edit_chord_action(key: &Key, mods: keymap::Mods, macos: bool) -> Option<EditAction> {
+    if macos {
+        if mods.cmd && !mods.alt {
+            return match key {
+                Key::Named(NamedKey::ArrowLeft) => Some(EditAction::Move(Motion::Home)),
+                Key::Named(NamedKey::ArrowRight) => Some(EditAction::Move(Motion::End)),
+                Key::Named(NamedKey::ArrowUp) => Some(EditAction::Move(Motion::DocStart)),
+                Key::Named(NamedKey::ArrowDown) => Some(EditAction::Move(Motion::DocEnd)),
+                Key::Named(NamedKey::Home) => Some(EditAction::Move(Motion::DocStart)),
+                Key::Named(NamedKey::End) => Some(EditAction::Move(Motion::DocEnd)),
+                Key::Named(NamedKey::Backspace) => Some(EditAction::DeleteLineStart),
+                Key::Named(NamedKey::Delete) => Some(EditAction::DeleteLineEnd),
+                _ => None,
+            };
+        }
+        if mods.alt && !mods.cmd && !mods.ctrl {
+            return match key {
+                Key::Named(NamedKey::ArrowLeft) => Some(EditAction::Move(Motion::WordLeft)),
+                Key::Named(NamedKey::ArrowRight) => Some(EditAction::Move(Motion::WordRight)),
+                Key::Named(NamedKey::Backspace) => Some(EditAction::DeleteWordBack),
+                Key::Named(NamedKey::Delete) => Some(EditAction::DeleteWordForward),
+                _ => None,
+            };
+        }
+        return None;
+    }
+    if mods.chord() && !mods.alt {
+        return match key {
+            Key::Named(NamedKey::Home) => Some(EditAction::Move(Motion::DocStart)),
+            Key::Named(NamedKey::End) => Some(EditAction::Move(Motion::DocEnd)),
+            Key::Named(NamedKey::ArrowLeft) => Some(EditAction::Move(Motion::WordLeft)),
+            Key::Named(NamedKey::ArrowRight) => Some(EditAction::Move(Motion::WordRight)),
+            Key::Named(NamedKey::Backspace) => Some(EditAction::DeleteWordBack),
+            Key::Named(NamedKey::Delete) => Some(EditAction::DeleteWordForward),
+            _ => None,
+        };
+    }
+    None
+}
+
+/// Byte offset of the start of the line containing `at`.
+fn line_start_offset(source: &str, at: usize) -> usize {
+    source[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+/// Byte offset of the end of the line containing `at` (before `\r\n` or `\n`).
+fn line_end_offset(source: &str, at: usize) -> usize {
+    let end = source[at..].find('\n').map_or(source.len(), |i| at + i);
+    if end > at && source.as_bytes()[end - 1] == b'\r' {
+        end - 1
+    } else {
+        end
+    }
 }
 
 /// Whole wheel notches out of a stream of deltas: the fraction left
@@ -2733,6 +2797,11 @@ impl App {
                     self.new_file();
                 }
             }
+            Command::QuitApp => {
+                if self.guard_unsaved(confirm::Pending::Quit) {
+                    self.quit(event_loop);
+                }
+            }
             Command::NewNote => self.new_note(),
             // The Escape ladder, innermost out. The overlay branch
             // catches it upstream; the find bar rung is normally spent
@@ -3314,7 +3383,7 @@ impl App {
             CommitTo::Editor => match method::typed_in_editor(text) {
                 Typed::Key(typed) => {
                     let typed = Key::Character(SmolStr::new(typed));
-                    self.edit_key(&typed, false, false, false);
+                    self.edit_key(&typed, keymap::Mods::NONE);
                 }
                 Typed::Text(typed) => {
                     if self.caret.is_some() {
@@ -3324,17 +3393,17 @@ impl App {
                 Typed::Nothing => {}
             },
             CommitTo::Field(Field::Search) => {
-                self.search_key(&key, false, false, false);
+                self.search_key(&key, keymap::Mods::NONE);
             }
             CommitTo::Field(Field::Path) => {
-                self.path_key(&key, false, false, false, false, event_loop);
+                self.path_key(&key, keymap::Mods::NONE, false, event_loop);
             }
             CommitTo::Field(Field::GoTo) => {
-                self.goto_key(&key, false, false, false);
+                self.goto_key(&key, keymap::Mods::NONE);
             }
             CommitTo::Dialog => {
                 if let Some(overlay) = self.overlay.as_mut() {
-                    let result = overlay.key(&key, false, false);
+                    let result = overlay.key(&key, keymap::Mods::NONE);
                     self.overlay_result(result);
                 }
             }
@@ -3552,53 +3621,71 @@ impl App {
     /// keep their app-wide meaning; the typing keys are consumed and
     /// inert until the splice ledger arrives. Escape stays a command so
     /// the ladder handles it, and the function keys keep their rows.
-    fn edit_key(&mut self, key: &Key, ctrl: bool, shift: bool, alt: bool) -> bool {
-        // Alt chords belong to the desktop, never to typing; a character
-        // typed with Option comes with Alt off (`alt_typing`).
-        if alt {
-            return false;
+    fn edit_key(&mut self, key: &Key, mods: keymap::Mods) -> bool {
+        let shift = mods.shift;
+        if let Some(action) = edit_chord_action(key, mods, cfg!(target_os = "macos")) {
+            match action {
+                EditAction::Move(jump) => {
+                    if matches!(jump, Motion::DocStart | Motion::DocEnd) {
+                        self.push_jump();
+                    }
+                    self.move_caret(jump, shift);
+                    return true;
+                }
+                EditAction::DeleteWordBack => {
+                    if let Some(at) = self.caret.map(|c| c.offset) {
+                        if !self.delete_selection() {
+                            let to = caret::word_left(&self.document.source, at);
+                            if to < at {
+                                self.type_edit(to..at, "", Kind::Structural);
+                            }
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+                EditAction::DeleteWordForward => {
+                    if let Some(at) = self.caret.map(|c| c.offset) {
+                        if !self.delete_selection() {
+                            let to = caret::word_right(&self.document.source, at);
+                            if to > at {
+                                self.type_edit(at..to, "", Kind::Structural);
+                            }
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+                EditAction::DeleteLineStart => {
+                    if let Some(at) = self.caret.map(|c| c.offset) {
+                        if !self.delete_selection() {
+                            let to = line_start_offset(&self.document.source, at);
+                            if to < at {
+                                self.type_edit(to..at, "", Kind::Structural);
+                            }
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+                EditAction::DeleteLineEnd => {
+                    if let Some(at) = self.caret.map(|c| c.offset) {
+                        if !self.delete_selection() {
+                            let to = line_end_offset(&self.document.source, at);
+                            if to > at {
+                                self.type_edit(at..to, "", Kind::Structural);
+                            }
+                        }
+                        return true;
+                    }
+                    return false;
+                }
+            }
         }
-        if ctrl {
-            // The familiar editor chords the caret answers: document
-            // jumps, word jumps, and word deletion, growing the
-            // selection under Shift. Everything else keeps its
-            // app-wide meaning.
-            let jump = match key {
-                Key::Named(NamedKey::Home) => Some(Motion::DocStart),
-                Key::Named(NamedKey::End) => Some(Motion::DocEnd),
-                Key::Named(NamedKey::ArrowLeft) => Some(Motion::WordLeft),
-                Key::Named(NamedKey::ArrowRight) => Some(Motion::WordRight),
-                _ => None,
-            };
-            if let Some(jump) = jump {
-                if matches!(jump, Motion::DocStart | Motion::DocEnd) {
-                    self.push_jump();
-                }
-                self.move_caret(jump, shift);
-                return true;
-            }
-            let at = self.caret.map(|c| c.offset);
-            match (key, at) {
-                (Key::Named(NamedKey::Backspace), Some(at)) => {
-                    if !self.delete_selection() {
-                        let to = caret::word_left(&self.document.source, at);
-                        if to < at {
-                            self.type_edit(to..at, "", Kind::Structural);
-                        }
-                    }
-                    return true;
-                }
-                (Key::Named(NamedKey::Delete), Some(at)) => {
-                    if !self.delete_selection() {
-                        let to = caret::word_right(&self.document.source, at);
-                        if to > at {
-                            self.type_edit(at..to, "", Kind::Structural);
-                        }
-                    }
-                    return true;
-                }
-                _ => {}
-            }
+        // Any remaining Alt or Cmd/Ctrl chord belongs to the keymap or desktop,
+        // never to plain typing or plain arrows; a character typed with Option
+        // arrives with Alt off (`alt_typing`).
+        if mods.alt || mods.chord() {
             return false;
         }
         let motion = match key {
@@ -6333,13 +6420,13 @@ impl App {
     fn path_key(
         &mut self,
         key: &Key,
-        ctrl: bool,
-        shift: bool,
-        alt: bool,
+        mods: keymap::Mods,
         repeat: bool,
         event_loop: &ActiveEventLoop,
     ) -> bool {
-        if self.path_ask.is_none() || alt {
+        let ctrl = mods.chord();
+        let shift = mods.shift;
+        if self.path_ask.is_none() || mods.alt {
             return false;
         }
         match key {
@@ -6392,7 +6479,7 @@ impl App {
             }
             key => {
                 let state = self.path_ask.as_mut().expect("path field open");
-                match state.field.key(key, ctrl, shift) {
+                match state.field.key(key, mods) {
                     Edit::Ignored => false,
                     Edit::Handled | Edit::Changed => {
                         self.request_redraw();
@@ -6501,8 +6588,10 @@ impl App {
     /// Escape closes, digits and the colon type, and the field's own
     /// editing keys act on it. Everything else falls through to the
     /// app-wide commands, never to the document.
-    fn goto_key(&mut self, key: &Key, ctrl: bool, shift: bool, alt: bool) -> bool {
-        if self.goto.is_none() || alt {
+    fn goto_key(&mut self, key: &Key, mods: keymap::Mods) -> bool {
+        let ctrl = mods.chord();
+        let shift = mods.shift;
+        if self.goto.is_none() || mods.alt {
             return false;
         }
         match key {
@@ -6555,7 +6644,7 @@ impl App {
             Key::Character(s) if !ctrl && !goto::accepts(s) => true,
             key => {
                 let state = self.goto.as_mut().expect("goto open");
-                match state.field.key(key, ctrl, shift) {
+                match state.field.key(key, mods) {
                     Edit::Ignored => false,
                     Edit::Handled | Edit::Changed => {
                         self.request_redraw();
@@ -6852,13 +6941,15 @@ impl App {
     /// Keys the open search bar consumes: query edits, Enter stepping,
     /// Escape closing. Everything else falls through to the document, so
     /// scrolling and shortcuts stay live under the bar.
-    fn search_key(&mut self, key: &Key, ctrl: bool, shift: bool, alt: bool) -> bool {
+    fn search_key(&mut self, key: &Key, mods: keymap::Mods) -> bool {
+        let ctrl = mods.chord();
+        let shift = mods.shift;
         if self.search.is_none() {
             return false;
         }
         // Alt chords belong to the desktop; the bar's own `Alt+R` is a
         // row of the keymap, run as a command.
-        if alt {
+        if mods.alt {
             return false;
         }
         match key {
@@ -6967,7 +7058,7 @@ impl App {
                 }
                 let state = self.search.as_mut().expect("search open");
                 let on_query = !state.replace_focused();
-                match state.focused_mut().key(key, ctrl, shift) {
+                match state.focused_mut().key(key, mods) {
                     Edit::Ignored => false,
                     // A claimed key is a bar act either way, so the
                     // intent turns back to the field.
@@ -11961,31 +12052,26 @@ impl ApplicationHandler for App {
                 // with Ctrl and Alt both held, an AltGr character on
                 // Windows.
                 let latin = keymap::latin_key(&logical_key, physical_key);
-                let ctrl = chord_key(self.modifiers);
-                let shift = self.modifiers.shift_key();
-                let alt = self.modifiers.alt_key();
+                let mods = key_mods(self.modifiers);
                 let resolved = keymap::command(
                     keymap::Press {
                         typed: &logical_key,
                         keycap: &keycap,
                         code: physical_key,
-                        ctrl,
-                        shift,
-                        alt,
+                        mods,
                     },
                     owner,
                 );
                 // A command with no receiver in what has the keys
                 // claims nothing (`Command::live`).
                 let route::Keys {
-                    alt,
+                    mods,
                     key,
                     panel_key,
                 } = route::keys(
                     &logical_key,
                     &latin,
-                    ctrl,
-                    alt,
+                    mods,
                     resolved.is_some(),
                     cfg!(target_os = "macos"),
                 );
@@ -12003,16 +12089,16 @@ impl ApplicationHandler for App {
                     }
                     First::Dialog => {
                         let overlay = self.overlay.as_mut().expect("overlay open");
-                        let result = overlay.key(panel_key, ctrl, shift);
+                        let result = overlay.key(panel_key, mods);
                         self.overlay_result(result);
                         true
                     }
                     First::Field(Field::Path) => {
-                        self.path_key(key, ctrl, shift, alt, repeat, event_loop)
+                        self.path_key(key, mods, repeat, event_loop)
                     }
-                    First::Field(Field::GoTo) => self.goto_key(key, ctrl, shift, alt),
-                    First::Field(Field::Search) => self.search_key(key, ctrl, shift, alt),
-                    First::Editor => self.edit_key(key, ctrl, shift, alt),
+                    First::Field(Field::GoTo) => self.goto_key(key, mods),
+                    First::Field(Field::Search) => self.search_key(key, mods),
+                    First::Editor => self.edit_key(key, mods),
                     First::Page => false,
                 };
                 if !taken {
@@ -12021,7 +12107,13 @@ impl ApplicationHandler for App {
                     // before it.
                     debug_assert_eq!(self.key_owner(), owner);
                     let enter = matches!(logical_key, Key::Named(NamedKey::Enter));
-                    match route::after(reader, resolved, self.sidebar_owns_keys(), ctrl, enter) {
+                    match route::after(
+                        reader,
+                        resolved,
+                        self.sidebar_owns_keys(),
+                        mods.chord(),
+                        enter,
+                    ) {
                         After::Nothing => {}
                         After::Command(cmd) => self.run_command(cmd, event_loop),
                         After::SidebarMove(by) => self.sidebar_move(by),
@@ -13868,11 +13960,143 @@ mod tests {
 
     #[test]
     fn the_command_key_is_a_chord_key_on_macos_only() {
-        assert!(super::chord_pressed(true, false, false));
-        assert!(super::chord_pressed(true, false, true));
-        assert!(super::chord_pressed(false, true, true));
-        assert!(!super::chord_pressed(false, true, false));
-        assert!(!super::chord_pressed(false, false, true));
+        use winit::keyboard::ModifiersState;
+        let ctrl_only = ModifiersState::CONTROL;
+        let cmd_only = ModifiersState::SUPER;
+
+        let non_mac_ctrl = super::keymap::Mods::from_winit(ctrl_only, false);
+        assert!(non_mac_ctrl.cmd && non_mac_ctrl.ctrl && non_mac_ctrl.chord());
+
+        let mac_ctrl = super::keymap::Mods::from_winit(ctrl_only, true);
+        assert!(!mac_ctrl.cmd && mac_ctrl.ctrl && mac_ctrl.chord());
+
+        let mac_cmd = super::keymap::Mods::from_winit(cmd_only, true);
+        assert!(mac_cmd.cmd && !mac_cmd.ctrl && mac_cmd.chord());
+
+        let non_mac_cmd = super::keymap::Mods::from_winit(cmd_only, false);
+        assert!(!non_mac_cmd.cmd && !non_mac_cmd.ctrl && !non_mac_cmd.chord());
+
+        let mac_none = super::keymap::Mods::from_winit(ModifiersState::empty(), true);
+        assert!(!mac_none.cmd && !mac_none.ctrl && !mac_none.chord());
+    }
+
+    #[test]
+    fn edit_chord_action_maps_macos_and_non_macos_navigation_and_deletion() {
+        use super::{EditAction, edit_chord_action, keymap::Mods};
+        use oryx::edit::caret::Motion;
+        use winit::keyboard::{Key, NamedKey};
+
+        let cmd = Mods {
+            cmd: true,
+            ..Mods::NONE
+        };
+        let opt = Mods {
+            alt: true,
+            ..Mods::NONE
+        };
+        let ctrl = Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::NONE
+        };
+
+        // macOS: Cmd+Arrow = line/doc ends, Option+Arrow = word, Option+Up/Down unclaimed.
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowLeft), cmd, true),
+            Some(EditAction::Move(Motion::Home))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowRight), cmd, true),
+            Some(EditAction::Move(Motion::End))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowUp), cmd, true),
+            Some(EditAction::Move(Motion::DocStart))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowDown), cmd, true),
+            Some(EditAction::Move(Motion::DocEnd))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowLeft), opt, true),
+            Some(EditAction::Move(Motion::WordLeft))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowRight), opt, true),
+            Some(EditAction::Move(Motion::WordRight))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowUp), opt, true),
+            None,
+            "Option+Up stays free for MoveLineUp"
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowDown), opt, true),
+            None,
+            "Option+Down stays free for MoveLineDown"
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::Backspace), opt, true),
+            Some(EditAction::DeleteWordBack)
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::Delete), opt, true),
+            Some(EditAction::DeleteWordForward)
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::Backspace), cmd, true),
+            Some(EditAction::DeleteLineStart)
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::Delete), cmd, true),
+            Some(EditAction::DeleteLineEnd)
+        );
+
+        // Non-macOS: Ctrl+Arrow = word, Ctrl+Home/End = doc, Ctrl+Backspace/Delete = word.
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowLeft), ctrl, false),
+            Some(EditAction::Move(Motion::WordLeft))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::ArrowRight), ctrl, false),
+            Some(EditAction::Move(Motion::WordRight))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::Home), ctrl, false),
+            Some(EditAction::Move(Motion::DocStart))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::End), ctrl, false),
+            Some(EditAction::Move(Motion::DocEnd))
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::Backspace), ctrl, false),
+            Some(EditAction::DeleteWordBack)
+        );
+        assert_eq!(
+            edit_chord_action(&Key::Named(NamedKey::Delete), ctrl, false),
+            Some(EditAction::DeleteWordForward)
+        );
+    }
+
+    #[test]
+    fn line_start_and_end_offsets_respect_lf_and_crlf() {
+        use super::{line_end_offset, line_start_offset};
+
+        let lf = "first\nsecond\nthird";
+        assert_eq!(line_start_offset(lf, 0), 0);
+        assert_eq!(line_start_offset(lf, 3), 0);
+        assert_eq!(line_start_offset(lf, 6), 6);
+        assert_eq!(line_start_offset(lf, 9), 6);
+        assert_eq!(line_end_offset(lf, 0), 5);
+        assert_eq!(line_end_offset(lf, 5), 5);
+        assert_eq!(line_end_offset(lf, 6), 12);
+        assert_eq!(line_end_offset(lf, 13), lf.len());
+
+        let crlf = "first\r\nsecond\r\n";
+        assert_eq!(line_end_offset(crlf, 2), 5);
+        assert_eq!(line_start_offset(crlf, 10), 7);
+        assert_eq!(line_end_offset(crlf, 10), 13);
     }
 
     #[test]

@@ -141,7 +141,7 @@ You can do everything in Oryx from the keyboard, with the shortcuts you already 
 | `Ctrl+P` | Export to PDF |
 | `F1` | All shortcuts and the markdown syntax |
 
-On a Mac, use `Cmd` in place of `Ctrl`, and `Cmd+[` and `Cmd+]` to go back and forward.
+On a Mac, use `Cmd` in place of `Ctrl` and `Option` in place of `Alt`, with `Cmd+[` / `Cmd+]` to go back and forward, `Cmd+Shift+N` for a new note, `Cmd+Option+F` for find and replace, `Cmd+G` / `Cmd+Shift+G` for next/previous match, and `Cmd+Q` / `Cmd+W` to quit.
 
 ## Is Oryx for me?
 

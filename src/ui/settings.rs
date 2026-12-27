@@ -1251,8 +1251,8 @@ impl Overlay for Settings {
         }
     }
 
-    fn key(&mut self, key: &Key, ctrl: bool, shift: bool) -> OverlayResult {
-        if ctrl {
+    fn key(&mut self, key: &Key, mods: crate::input::keymap::Mods) -> OverlayResult {
+        if mods.chord() {
             return OverlayResult::Open;
         }
         if self.pick.is_some() {
@@ -1261,7 +1261,7 @@ impl Overlay for Settings {
         let last = self.tab.rows().len().saturating_sub(1);
         match key {
             Key::Named(NamedKey::Escape) => return OverlayResult::Close,
-            Key::Named(NamedKey::Tab) => self.step_tab(if shift { -1 } else { 1 }),
+            Key::Named(NamedKey::Tab) => self.step_tab(if mods.shift { -1 } else { 1 }),
             Key::Named(NamedKey::ArrowDown) => self.row = (self.row + 1).min(last),
             Key::Named(NamedKey::ArrowUp) => self.row = self.row.saturating_sub(1),
             Key::Named(NamedKey::Enter) if self.current().is_some_and(Row::is_list) => {
@@ -1522,11 +1522,17 @@ mod tests {
     }
 
     fn press(s: &mut Settings, key: NamedKey) -> OverlayResult {
-        s.key(&Key::Named(key), false, false)
+        s.key(&Key::Named(key), crate::input::keymap::Mods::NONE)
     }
 
     fn shift_tab(s: &mut Settings) -> OverlayResult {
-        s.key(&Key::Named(NamedKey::Tab), false, true)
+        s.key(
+            &Key::Named(NamedKey::Tab),
+            crate::input::keymap::Mods {
+                shift: true,
+                ..crate::input::keymap::Mods::NONE
+            },
+        )
     }
 
     /// Goes to a row with the keys: Tab to its tab, then Down to it.
@@ -3515,7 +3521,15 @@ mod tests {
                 let click = matches!(step, Step::Click(..));
                 let listed = s.pick.is_some();
                 let result = match step {
-                    Step::Key(key, shift, ctrl) => s.key(&Key::Named(key), ctrl, shift),
+                    Step::Key(key, shift, ctrl) => s.key(
+                        &Key::Named(key),
+                        crate::input::keymap::Mods {
+                            cmd: ctrl,
+                            ctrl,
+                            shift,
+                            alt: false,
+                        },
+                    ),
                     Step::Click(fx, fy) => {
                         let (x, y) = at(fx, fy);
                         s.click(x, y)

@@ -272,7 +272,7 @@ impl ThemeEditor {
         OverlayResult::Apply(Action::SetTheme(self.target.clone()))
     }
 
-    fn hex_key(&mut self, key: &Key, ctrl: bool, shift: bool) -> OverlayResult {
+    fn hex_key(&mut self, key: &Key, mods: crate::input::keymap::Mods) -> OverlayResult {
         match key {
             Key::Named(NamedKey::Escape) => {
                 self.hex_entry = None;
@@ -293,7 +293,7 @@ impl ThemeEditor {
             _ => {}
         }
         if let Some(field) = self.hex_entry.as_mut() {
-            field.key(key, ctrl, shift);
+            field.key(key, mods);
         }
         OverlayResult::Open
     }
@@ -699,8 +699,8 @@ impl Overlay for ThemeEditor {
         parts::help_keys(painter, px, foot_top, room, hints, fg);
     }
 
-    fn key(&mut self, key: &Key, ctrl: bool, shift: bool) -> OverlayResult {
-        if ctrl {
+    fn key(&mut self, key: &Key, mods: crate::input::keymap::Mods) -> OverlayResult {
+        if mods.chord() {
             if let Key::Character(c) = key {
                 match c.as_str() {
                     "s" | "S" => return self.save(),
@@ -717,7 +717,7 @@ impl Overlay for ThemeEditor {
             return OverlayResult::Open;
         }
         if self.hex_entry.is_some() {
-            return self.hex_key(key, ctrl, shift);
+            return self.hex_key(key, mods);
         }
         match key {
             Key::Named(NamedKey::Escape) => return OverlayResult::Close,
@@ -904,11 +904,11 @@ mod tests {
 
     /// Types a color in the hex field and applies it.
     fn type_hex(editor: &mut ThemeEditor, hex: &str) {
-        editor.key(&Key::Named(NamedKey::Enter), false, false);
+        editor.key(&Key::Named(NamedKey::Enter), crate::input::keymap::Mods::NONE);
         for ch in hex.chars() {
-            editor.key(&Key::Character(ch.to_string().into()), false, false);
+            editor.key(&Key::Character(ch.to_string().into()), crate::input::keymap::Mods::NONE);
         }
-        editor.key(&Key::Named(NamedKey::Enter), false, false);
+        editor.key(&Key::Named(NamedKey::Enter), crate::input::keymap::Mods::NONE);
     }
 
     #[test]
@@ -947,10 +947,10 @@ mod tests {
     fn the_color_field_has_the_keys_while_it_is_open() {
         let mut editor = nord();
         assert!(!editor.field_has_keys(), "the list of roles");
-        editor.key(&Key::Named(NamedKey::Enter), false, false);
+        editor.key(&Key::Named(NamedKey::Enter), crate::input::keymap::Mods::NONE);
         assert!(editor.field_has_keys(), "the color field open");
         assert!(!editor.field_takes_text(), "a hex color is no text");
-        editor.key(&Key::Named(NamedKey::Escape), false, false);
+        editor.key(&Key::Named(NamedKey::Escape), crate::input::keymap::Mods::NONE);
         assert!(!editor.field_has_keys(), "the color field closed");
     }
 
@@ -984,7 +984,7 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         let mut editor = ThemeEditor::new(Path::new("themes/nord.toml"), Some(dir.join("themes")))
             .expect("nord loads");
-        let result = editor.key(&Key::Character("s".into()), true, false);
+        let result = editor.key(&Key::Character("s".into()), crate::input::keymap::Mods { cmd: true, ctrl: true, ..crate::input::keymap::Mods::NONE });
         assert!(
             matches!(result, OverlayResult::Apply(Action::Notice(ref text)) if text.contains("nord-copy")),
             "a notice naming the file"
@@ -1059,7 +1059,7 @@ mod tests {
         assert_eq!(editor.selected, 3, "a label is no color");
         // The keys bring a row into view, and the wheel moves the rows.
         for _ in 0..40 {
-            editor.key(&Key::Named(NamedKey::ArrowDown), false, false);
+            editor.key(&Key::Named(NamedKey::ArrowDown), crate::input::keymap::Mods::NONE);
         }
         assert_eq!(editor.selected, 43);
         assert!(editor.list.scroll() > 0.0);
@@ -1209,10 +1209,10 @@ mod tests {
         let typed = theme::parse_hex("#102030").unwrap();
         assert_eq!(editor.color(), typed);
         assert_eq!(editor.before(), first, "the file's color");
-        editor.key(&Key::Named(NamedKey::ArrowDown), false, false);
+        editor.key(&Key::Named(NamedKey::ArrowDown), crate::input::keymap::Mods::NONE);
         assert_eq!(editor.before(), editor.color(), "another color, unchanged");
-        editor.key(&Key::Named(NamedKey::ArrowUp), false, false);
-        let result = editor.key(&Key::Character("s".into()), true, false);
+        editor.key(&Key::Named(NamedKey::ArrowUp), crate::input::keymap::Mods::NONE);
+        let result = editor.key(&Key::Character("s".into()), crate::input::keymap::Mods { cmd: true, ctrl: true, ..crate::input::keymap::Mods::NONE });
         assert!(matches!(result, OverlayResult::Apply(Action::SetTheme(_))));
         assert_eq!(editor.before(), typed, "the saved color");
         let on_disk = theme::load_file(&file).unwrap();
@@ -1277,7 +1277,7 @@ mod tests {
         editor.release();
         assert_ne!(editor.color(), first, "the color now does nothing");
         assert!(!editor.field_has_keys());
-        editor.key(&Key::Named(NamedKey::Enter), false, false);
+        editor.key(&Key::Named(NamedKey::Enter), crate::input::keymap::Mods::NONE);
         let result = editor.click(left, mid);
         editor.release();
         let shown = match result {
@@ -1299,7 +1299,7 @@ mod tests {
         drawn(&mut editor, &mut fonts, 1000, 700);
         assert!(!editor.changed());
         type_hex(&mut editor, "#D01020");
-        editor.key(&Key::Named(NamedKey::ArrowDown), false, false);
+        editor.key(&Key::Named(NamedKey::ArrowDown), crate::input::keymap::Mods::NONE);
         type_hex(&mut editor, "#10D020");
         assert!(editor.changed());
         let (sx, sy, sw, sh) = editor.geometry.swatch;
@@ -1307,7 +1307,7 @@ mod tests {
         editor.click(left, mid);
         editor.release();
         assert!(editor.changed(), "the first color still differs");
-        editor.key(&Key::Named(NamedKey::ArrowUp), false, false);
+        editor.key(&Key::Named(NamedKey::ArrowUp), crate::input::keymap::Mods::NONE);
         editor.click(left, mid);
         editor.release();
         assert!(!editor.changed(), "each color is the file's again");
@@ -1338,7 +1338,7 @@ mod tests {
         assert!(editor.field_has_keys(), "a click on the box opens it");
         let open = drawn(&mut editor, &mut fonts, 1000, 700);
         assert_eq!(rgb(&open, top.0, top.1), color(theme.ui.sidebar_dir));
-        editor.key(&Key::Character("z".into()), false, false);
+        editor.key(&Key::Character("z".into()), crate::input::keymap::Mods::NONE);
         let wrong = drawn(&mut editor, &mut fonts, 1000, 700);
         assert_eq!(rgb(&wrong, top.0, top.1), color(theme.alerts.caution));
         // A click elsewhere in the panel closes the field.
@@ -1529,11 +1529,11 @@ mod tests {
                 let mut closed = false;
                 match step {
                     Step::Key(key) => {
-                        let result = editor.key(&Key::Named(key), false, false);
+                        let result = editor.key(&Key::Named(key), crate::input::keymap::Mods::NONE);
                         closed = matches!(result, OverlayResult::Close);
                     }
                     Step::Letter(letter) => {
-                        editor.key(&Key::Character(letter.into()), false, false);
+                        editor.key(&Key::Character(letter.into()), crate::input::keymap::Mods::NONE);
                     }
                     Step::Click(fx, fy) => {
                         let (x, y) = at(fx, fy);

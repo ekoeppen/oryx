@@ -961,8 +961,12 @@ pub fn page() -> String {
         keymap::display("Escape"),
         bar_legend(),
     );
+    let macos = cfg!(target_os = "macos");
     let mut section = "";
     for row in keymap::SHORTCUTS {
+        if !row.active_on(macos) {
+            continue;
+        }
         if row.section != section {
             section = row.section;
             let _ = write!(out, "\n### {section}\n\n| Shortcut | Action |\n|---|---|\n");
@@ -970,16 +974,22 @@ pub fn page() -> String {
         let _ = writeln!(
             out,
             "| {} | {} |",
-            code(&keymap::display(row.keys)),
+            code(&row.keys_on(macos)),
             row.action
         );
     }
     out.push_str("\n### While editing\n\n");
+    let mac_line_note = if macos {
+        " `Cmd+Left` / `Cmd+Right` jump to the ends of the line, and \
+         `Cmd+Backspace` / `Cmd+Delete` delete to the ends of the line."
+    } else {
+        ""
+    };
     let _ = writeln!(
         out,
         "The arrows, `Home`, `End`, `Page Up` and `Page Down` move the caret. \
          `{}` / `{}` jump by word, `{}` / `{}` jump to the ends of the file, and \
-         `{}` / `{}` delete by word. Typing replaces a selection, and `{}` followed \
+         `{}` / `{}` delete by word.{} Typing replaces a selection, and `{}` followed \
          by typing replaces the whole file. `Enter` keeps the line's indentation, \
          and in a markdown file it continues lists and quotes, while `Shift+Enter` \
          adds a line break inside the paragraph or the item. `Tab` indents and \
@@ -991,6 +1001,7 @@ pub fn page() -> String {
         keymap::display("Ctrl+End"),
         keymap::display("Ctrl+Backspace"),
         keymap::display("Ctrl+Delete"),
+        mac_line_note,
         keymap::display("Ctrl+A"),
     );
     out.push_str(
@@ -1155,10 +1166,14 @@ mod tests {
 
     #[test]
     fn every_shortcut_stands_on_the_page() {
+        let macos = cfg!(target_os = "macos");
         let page = page();
         for row in keymap::SHORTCUTS {
+            if !row.active_on(macos) {
+                continue;
+            }
             assert!(
-                page.contains(&keymap::display(row.keys)),
+                page.contains(&row.keys_on(macos)),
                 "the page names {}",
                 row.keys
             );
@@ -1171,6 +1186,34 @@ mod tests {
         for section in ["Files", "Navigation", "Edit", "Export"] {
             assert!(page.contains(section), "the page has a {section} caption");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_help_page_shows_macos_chords_and_omits_goto_line() {
+        let page = page();
+        for expected in [
+            "Option+Left",
+            "Option+Right",
+            "Cmd+Left",
+            "Cmd+Right",
+            "Cmd+Up",
+            "Cmd+Down",
+            "Option+Backspace",
+            "Option+Delete",
+            "Cmd+Backspace",
+            "Cmd+Delete",
+            "Cmd+Shift+N",
+            "Cmd+Option+F",
+            "Cmd+G / Cmd+Shift+G",
+            "Cmd+Q / Cmd+W",
+        ] {
+            assert!(page.contains(expected), "macOS help page missing {expected}");
+        }
+        assert!(
+            !page.contains("Go to a line:column"),
+            "macOS help page should omit GoToLine"
+        );
     }
 
     /// The settings dialog sets the fonts, the sizes and the interface

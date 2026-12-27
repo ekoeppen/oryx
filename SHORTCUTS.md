@@ -2,7 +2,12 @@
 
 Oryx has no menus: you use it with the keys of this page, and with the mouse. The same list opens inside Oryx with `F1`, together with the markdown syntax and the math page.
 
-On macOS, use `Cmd` where this page says `Ctrl`, and `Cmd+[` / `Cmd+]` in place of `Alt+Left` / `Alt+Right`. The `Alt` key is the Option key. A shortcut with `Alt` uses the key printed on the keycap. `Alt+1` and `Alt+.` also work by the place of their key. Option with Shift, or with a key that types a plain character, types it as usual. `Alt+R` works in the search bar only: elsewhere, Option+R gives ®. `Alt+-`, `Alt+1`, `Alt+X` and `Alt+.` work in a markdown file only: in a code or text file, Option gives its character.
+On macOS, use `Cmd` where this page says `Ctrl` and `Option` where it says `Alt`, with these Mac-specific keys:
+- `Cmd+[` / `Cmd+]` go back and forward (in place of `Alt+Left` / `Alt+Right`).
+- `Cmd+Up` / `Cmd+Down` jump to the top and bottom of the document (reading and editing).
+- `Cmd+Left` / `Cmd+Right` jump to the start and end of the line, `Option+Left` / `Option+Right` move by word, `Option+Backspace` / `Option+Delete` delete by word, and `Cmd+Backspace` / `Cmd+Delete` delete to the start and end of the line.
+- `Cmd+Shift+N` opens a new markdown note, `Cmd+Option+F` opens find and replace, `Cmd+G` / `Cmd+Shift+G` find next / previous match, and `Cmd+Q` / `Cmd+W` quit.
+- A shortcut with `Option` uses the key printed on the keycap. `Option+1` and `Option+.` also work by the place of their key. Option with Shift, or with a key that types a plain character, types it as usual. `Option+R` works in the search bar only: elsewhere, Option+R gives ®. `Option+-`, `Option+1`, `Option+X` and `Option+.` work in a markdown file only: in a code or text file, Option gives its character.
 
 On a non-Latin keyboard layout, such as Cyrillic or Greek, or a layout with accented letters on letter keys, such as BÉPO, a letter shortcut works by the place of its key: `Ctrl` with the key at the place of C is `Ctrl+C`. The shortcuts with a digit or a punctuation key (the zoom, the headings, the lists, the quote, the comment, the code span and the settings) work by the place of their key too.
 

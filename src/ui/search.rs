@@ -2058,7 +2058,10 @@ mod tests {
         };
         let tail = draw(&field, 0);
         assert!(tail.start > 0 && tail.end == 60, "the tail first: {tail:?}");
-        field.key(&Key::Named(NamedKey::Backspace), false, false);
+        field.key(
+            &Key::Named(NamedKey::Backspace),
+            crate::input::keymap::Mods::NONE,
+        );
         let after = draw(&field, tail.start);
         let full = draw(&field, 0);
         assert_eq!(

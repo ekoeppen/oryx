@@ -368,7 +368,7 @@ impl ThemeBrowser {
         Commit::Renamed(from, to)
     }
 
-    fn rename_key(&mut self, key: &Key, ctrl: bool, shift: bool) -> OverlayResult {
+    fn rename_key(&mut self, key: &Key, mods: crate::input::keymap::Mods) -> OverlayResult {
         match key {
             Key::Named(NamedKey::Escape) => {
                 self.renaming = None;
@@ -382,7 +382,7 @@ impl ThemeBrowser {
             }
             _ => {}
         }
-        if ctrl {
+        if mods.chord() {
             if let Key::Character(c) = key {
                 match c.as_str() {
                     "c" | "C" => return self.copy_name(),
@@ -393,7 +393,7 @@ impl ThemeBrowser {
             }
         }
         if let Some((_, field)) = self.renaming.as_mut() {
-            field.key(key, ctrl, shift);
+            field.key(key, mods);
         }
         OverlayResult::Open
     }
@@ -667,9 +667,9 @@ impl Overlay for ThemeBrowser {
         self.rename_rect = rect;
     }
 
-    fn key(&mut self, key: &Key, ctrl: bool, shift: bool) -> OverlayResult {
+    fn key(&mut self, key: &Key, mods: crate::input::keymap::Mods) -> OverlayResult {
         if self.renaming.is_some() {
-            return self.rename_key(key, ctrl, shift);
+            return self.rename_key(key, mods);
         }
         match key {
             Key::Named(NamedKey::Escape) => return OverlayResult::Close,
@@ -918,7 +918,7 @@ mod tests {
         browser.start_rename(0, "mine".to_string());
         assert!(browser.field_has_keys(), "the rename field open");
         assert!(browser.field_takes_text(), "a name is text");
-        browser.key(&Key::Named(NamedKey::Escape), false, false);
+        browser.key(&Key::Named(NamedKey::Escape), crate::input::keymap::Mods::NONE);
         assert!(!browser.field_has_keys(), "the rename field closed");
         assert!(!browser.field_takes_text(), "the rename field closed");
     }
@@ -1085,7 +1085,7 @@ mod tests {
         );
         // The arrows keep their manner: a step down moves the list only
         // when the row leaves the view.
-        browser.key(&Key::Named(NamedKey::ArrowDown), false, false);
+        browser.key(&Key::Named(NamedKey::ArrowDown), crate::input::keymap::Mods::NONE);
         assert_eq!(
             browser.list.scroll(),
             centered,
@@ -1345,7 +1345,7 @@ mod tests {
             "the theme the browser opened with"
         );
         assert!(!dot(&browser, &pixmap, 1));
-        browser.key(&Key::Named(NamedKey::ArrowDown), false, false);
+        browser.key(&Key::Named(NamedKey::ArrowDown), crate::input::keymap::Mods::NONE);
         let pixmap = drawn(&mut browser, &mut fonts, 460, 320);
         assert!(dot(&browser, &pixmap, 0), "a preview saves nothing");
         assert!(!dot(&browser, &pixmap, 1));
@@ -1498,10 +1498,10 @@ mod tests {
                 let saved = browser.saved.clone();
                 match step {
                     Step::Key(key) => {
-                        browser.key(&Key::Named(key), false, false);
+                        browser.key(&Key::Named(key), crate::input::keymap::Mods::NONE);
                     }
                     Step::Letter => {
-                        browser.key(&Key::Character("z".into()), false, false);
+                        browser.key(&Key::Character("z".into()), crate::input::keymap::Mods::NONE);
                     }
                     Step::Click(fx, fy) => {
                         let (x, y) = at(fx, fy);
@@ -1592,8 +1592,8 @@ mod tests {
         )
         .unwrap();
         let mut browser = ThemeBrowser::new(vec![dir.clone()], None, "beta-light");
-        let stepped = browser.key(&Key::Named(NamedKey::ArrowDown), false, false);
-        let pinned = browser.key(&Key::Named(NamedKey::ArrowDown), false, false);
+        let stepped = browser.key(&Key::Named(NamedKey::ArrowDown), crate::input::keymap::Mods::NONE);
+        let pinned = browser.key(&Key::Named(NamedKey::ArrowDown), crate::input::keymap::Mods::NONE);
         std::fs::remove_dir_all(&dir).unwrap();
         match stepped {
             OverlayResult::Apply(Action::PreviewTheme(theme)) => {
@@ -1620,7 +1620,7 @@ mod tests {
         )
         .unwrap();
         let mut browser = ThemeBrowser::new(vec![dir.clone()], None, "alpha-dark");
-        let result = browser.key(&Key::Named(NamedKey::Enter), false, false);
+        let result = browser.key(&Key::Named(NamedKey::Enter), crate::input::keymap::Mods::NONE);
         std::fs::remove_dir_all(&dir).unwrap();
         match result {
             OverlayResult::ApplyAndClose(Action::SetTheme(path)) => {
@@ -1674,7 +1674,7 @@ mod tests {
         let mut browser = ThemeBrowser::new(dirs, Some(user.clone()), "mine");
         let index = browser.rows.iter().position(|r| r.name == "mine").unwrap();
         browser.start_rename(index, "nord".to_string());
-        let result = browser.key(&Key::Named(NamedKey::Enter), false, false);
+        let result = browser.key(&Key::Named(NamedKey::Enter), crate::input::keymap::Mods::NONE);
         let kept = user.join("mine.toml").exists() && !user.join("nord.toml").exists();
         std::fs::remove_dir_all(&user).unwrap();
         std::fs::remove_dir_all(&shipped).unwrap();

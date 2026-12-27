@@ -260,7 +260,7 @@ pub trait Overlay {
     /// `caret_lit` is the blink's lit half while a text field of the
     /// overlay has the keys: the field paints its caret only then.
     fn draw(&mut self, painter: &mut Painter, theme: &Theme, caret_lit: bool);
-    fn key(&mut self, key: &Key, ctrl: bool, shift: bool) -> OverlayResult;
+    fn key(&mut self, key: &Key, mods: crate::input::keymap::Mods) -> OverlayResult;
     /// Left click at window coordinates.
     fn click(&mut self, x: f32, y: f32) -> OverlayResult;
     /// Cursor movement while the left button is held.
