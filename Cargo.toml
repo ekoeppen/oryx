@@ -90,6 +90,14 @@ rustix = { version = "1.1", features = ["event"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 
+# File opens from Finder, Dock and `open -a` on macOS, which winit 0.30
+# does not handle on `WinitApplicationDelegate`; the three crates are
+# already in the tree through winit, at the same versions.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5"
+objc2-app-kit = { version = "0.2", default-features = false, features = ["NSApplication", "NSResponder"] }
+objc2-foundation = { version = "0.2", default-features = false, features = ["NSArray", "NSString", "NSURL"] }
+
 # The input log (`ORYX_INPUT_LOG`), for a probe of a system's input
 # method. It writes the keys typed to a file, so a release is built
 # without it.

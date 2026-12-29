@@ -39,6 +39,8 @@ use oryx::platform::dialog::{self, Answer};
 use oryx::platform::folders;
 use oryx::platform::notes;
 use oryx::platform::save;
+#[cfg(target_os = "macos")]
+use oryx::platform::macos_open;
 #[cfg(target_os = "linux")]
 use oryx::platform::wayland_drop;
 use oryx::style::fonts::FontStore;
@@ -324,6 +326,8 @@ pub fn run(
     let waker: Waker = Arc::new(move || {
         let _ = proxy.send_event(());
     });
+    #[cfg(target_os = "macos")]
+    macos_open::install(waker.clone());
     let mut media = MediaCache::new(doc_dir.clone());
     media.set_waker(waker.clone());
     let mut highlighter = Highlighter::new();
@@ -8956,6 +8960,17 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn drain_macos_opens(&mut self) {
+        for path in macos_open::take() {
+            if path.is_dir() {
+                self.show_folder(&path);
+            } else if self.guard_unsaved(confirm::Pending::Open(path.clone(), true)) {
+                self.open_file(&path, true);
+            }
+        }
+    }
+
     /// Shows a folder in the sidebar, opening the panel when it is
     /// closed and re-rooting it when it is open; the folder is
     /// remembered as where the reader is browsing. When the folder lists
@@ -11844,6 +11859,10 @@ impl ApplicationHandler for App {
                 self.drop_path(&path);
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.gfx.is_some() {
+            self.drain_macos_opens();
+        }
         match self.media.drain_remote() {
             images::Folded::Relayout => {
                 // A picture that arrives takes its size, and the page
@@ -11964,6 +11983,8 @@ impl ApplicationHandler for App {
         if let Some((bytes, kind)) = self.piped_at_start.take() {
             self.open_piped(&bytes, kind.as_deref());
         }
+        #[cfg(target_os = "macos")]
+        self.drain_macos_opens();
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
